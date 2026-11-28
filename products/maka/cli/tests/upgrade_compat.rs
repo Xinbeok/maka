@@ -2203,8 +2203,8 @@ async fn verify_capsule(bin: &Path, capsule_dir: &Path) {
             assert_eq!(devices.iter().map(|device| &device.peer_id).collect::<Vec<_>>(), vec![peer],
                 "cold upgrade did not preserve exactly the valid legacy pairing");
         }
-        if let Some((server, directory, fixture)) = maka_server {
-            maka_server_compat::verify_live(server, directory, fixture).await;
+        if let Some((_, directory, fixture)) = &maka_server {
+            maka_server_compat::verify_live(directory, fixture, &manifest).await;
         }
 
 
@@ -2575,6 +2575,10 @@ async fn verify_capsule(bin: &Path, capsule_dir: &Path) {
             followup["messageId"].as_str().unwrap(),
         )
         .await;
+        if let Some((server, mirror, fixture)) = maka_server {
+            maka_server_compat::verify_continuation(&mirror, fixture, &manifest, &post_nonce).await;
+            server.shutdown().await.unwrap();
+        }
         let loaded = call(
             &client,
             "agent",
@@ -2825,7 +2829,8 @@ async fn verify_capsule(bin: &Path, capsule_dir: &Path) {
             "recall did not index post-upgrade continuation: {post_recall}"
         );
 
-        host.quit(&mut client).await.expect("Host quit");
+        // The mirror can briefly hold its own local session during replay.
+        host.retire(&mut client, &address).await.expect("Host retire");
 
         // Verify the exact post-upgrade continuation run newly inserted PR 5 zstd-compressed
         // contents rows (id > pre_upgrade_max_content_id), wrote PR 6 out-of-line toolContracts,
