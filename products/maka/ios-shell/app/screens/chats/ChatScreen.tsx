@@ -1065,7 +1065,6 @@ export function ChatScreen(
         'agent',
         'observe',
         { sessionId },
-        undefined,
         rootId,
       );
       if (!current()) return;
