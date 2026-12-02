@@ -350,7 +350,8 @@ impl ServerCommand {
                 Ok(())
             }
             Self::Invite(args) => {
-                let client = MakaServerClient::new(&args.server, args.trust.read().await?)?;
+                let trust = args.trust.read_server_trust().await?;
+                let client = MakaServerClient::new(&args.server, membership::tls_trust(&trust))?;
                 let invite = client
                     .invite(
                         &args.admin_token,
@@ -367,7 +368,34 @@ impl ServerCommand {
                         },
                     )
                     .await?;
-                println!("{}", serde_json::to_string(&invite)?);
+                let pin = match trust {
+                    ServerTrust::LeafSha256(bytes) => Some(hex::encode(bytes)),
+                    _ => invite.cert_sha256.clone(),
+                };
+                let mut link = reqwest::Url::parse("maka://server/v1")?;
+                {
+                    let mut query = link.query_pairs_mut();
+                    query
+                        .append_pair("url", &invite.server_url)
+                        .append_pair("invite", &invite.token);
+                    if let Some(pin) = pin {
+                        query.append_pair("pin", &pin);
+                    }
+                }
+                #[derive(serde::Serialize)]
+                #[serde(rename_all = "camelCase")]
+                struct InviteOutput {
+                    #[serde(flatten)]
+                    invite: maka_remote_transport::maka_server::Invite,
+                    invite_link: String,
+                }
+                println!(
+                    "{}",
+                    serde_json::to_string(&InviteOutput {
+                        invite,
+                        invite_link: link.into(),
+                    })?
+                );
                 Ok(())
             }
             Self::Hosts(Hosts {

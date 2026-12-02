@@ -104,7 +104,7 @@ import { DialogFooter, DialogHeader, ModalDialog } from './ModalDialog';
 import { createPlugins } from './plugins/registry';
 import { PluginInstances } from './plugins/RuntimeView';
 import { MakaServerDialog, MirrorBrowser } from './MirrorBrowser';
-import { ConnectComputer, RootSidebar } from './RootSidebar';
+import { ConnectComputer, RootEmptyState, RootSidebar, SidebarNavRow } from './RootSidebar';
 import { WorkspacePicker } from './WorkspacePicker';
 import { createRootCatalog } from './rootCatalog';
 import {
@@ -744,9 +744,12 @@ function App(
       return false;
     }
   };
-  const openScoped = (ref: ScopedSessionRef) => {
+  const openScoped = async (ref: ScopedSessionRef) => {
     const generation = ++navigationGeneration;
-    return switchSelection(ref, () => alive && !blocked() && navigationGeneration === generation);
+    const current = () => alive && !blocked() && navigationGeneration === generation;
+    const opened = await switchSelection(ref, current);
+    if (opened && current() && target()?.rootId !== ref.rootId) chooseTarget(ref.rootId);
+    return opened;
   };
   const showLocal = async () => {
     const generation = ++navigationGeneration;
@@ -1179,6 +1182,45 @@ function App(
     if (!shell.sidebarDocked()) computersDialog.set(true);
     checkConnections();
   };
+  const openRemoteRooms = (root: RootInfo) => {
+    computersDialog.set(false);
+    chooseTarget(root.rootId);
+    const generation = ++navigationGeneration;
+    void switchSelection(
+      { rootId: root.rootId, sessionId: null, kind: 'room' },
+      () => alive && !blocked() && navigationGeneration === generation,
+    );
+  };
+  const selectComputer = (nextRootId: string, nextCheckout?: ProjectCheckout) => {
+    chooseTarget(nextRootId, nextCheckout);
+    const current = selection();
+    if (current.kind === 'agent' && current.sessionId === null && current.rootId !== nextRootId) {
+      const generation = ++navigationGeneration;
+      void switchSelection(
+        { rootId: nextRootId, sessionId: null, kind: 'agent' },
+        () => alive && !blocked() && navigationGeneration === generation,
+      );
+    }
+  };
+  const targetCreating = () => {
+    const root = target();
+    return creating() || (root !== undefined && !canWrite(root));
+  };
+  const showEmptyRoot = () =>
+    showComputers() &&
+    selected() === null &&
+    (!isLocal() || (target() !== undefined && target()!.rootId !== localRootId));
+  const emptyRootView = () => (
+    <RootEmptyState
+      root={target() ?? currentRoot()}
+      checkout={checkout()}
+      creating={targetCreating()}
+      retryCreation={retryCreation()}
+      newConversation={newScoped}
+      openRooms={openRemoteRooms}
+      local={() => void showLocal()}
+    />
+  );
   const fleetSidebar = (temporary?: boolean, dialog?: boolean) => (
     <RootSidebar
       roots={roots}
@@ -1187,7 +1229,7 @@ function App(
       target={target}
       targetRootId={targetRootId}
       checkout={checkout}
-      choose={chooseTarget}
+      choose={selectComputer}
       open={(ref) => {
         computersDialog.set(false);
         void openScoped(ref);
@@ -1196,10 +1238,7 @@ function App(
         computersDialog.set(false);
         newScoped();
       }}
-      creating={() => {
-        const root = target();
-        return creating() || (root !== undefined && !canWrite(root));
-      }}
+      creating={targetCreating}
       retryCreation={retryCreation}
       configureServer={() => {
         computersDialog.set(false);
@@ -1209,16 +1248,10 @@ function App(
         computersDialog.set(false);
         serverSearch.set(true);
       }}
-      openRooms={(root) => {
-        computersDialog.set(false);
-        const generation = ++navigationGeneration;
-        void switchSelection(
-          { rootId: root.rootId, sessionId: null, kind: 'room' },
-          () => alive && !blocked() && navigationGeneration === generation,
-        );
-      }}
+      openRooms={openRemoteRooms}
       offline={(root) => {
         computersDialog.set(false);
+        chooseTarget(root.rootId);
         const generation = ++navigationGeneration;
         void switchSelection(
           { rootId: root.rootId, sessionId: null, kind: 'agent' },
@@ -1312,7 +1345,11 @@ function App(
                   shell,
                   openRooms: () => void switchWorkspace('rooms'),
                   navigationMore: () => (
-                    <InteractionAction label={tr('All computers')} onPress={openComputers} />
+                    <SidebarNavRow
+                      icon="globe"
+                      label={tr('All computers')}
+                      onPress={openComputers}
+                    />
                   ),
                   suppressSidebarHover: sidebarHover.suppressUntilExit,
                   holdSidebarHover: temporary ? sidebarHover.hold : undefined,
@@ -1342,16 +1379,26 @@ function App(
           <If
             when={!isLocal() && !currentRoot()?.connected}
             else={
-              <If when={viewRuntime()?.ready()}>
-                {viewRuntime()?.renderView(
-                  configuration.session,
-                  conversationSessionView,
-                  {
-                    shell,
-                    attach: session.set,
-                  },
-                  { loading: () => <ConversationSkeleton /> },
-                )}
+              <If
+                when={showEmptyRoot()}
+                else={
+                  <If
+                    when={viewRuntime()?.ready()}
+                    else={selected() !== null ? <ConversationSkeleton /> : emptyRootView()}
+                  >
+                    {viewRuntime()?.renderView(
+                      configuration.session,
+                      conversationSessionView,
+                      {
+                        shell,
+                        attach: session.set,
+                      },
+                      { loading: () => <ConversationSkeleton /> },
+                    )}
+                  </If>
+                }
+              >
+                {emptyRootView()}
               </If>
             }
           >
@@ -1375,7 +1422,7 @@ function App(
           <If
             when={!isLocal() && !currentRoot()?.connected}
             else={
-              <If when={viewRuntime()?.ready()}>
+              <If when={viewRuntime()?.ready()} else={<ConversationSkeleton />}>
                 {(() => {
                   const owner = viewRuntime();
                   const root = rootId();
@@ -1532,8 +1579,10 @@ function App(
       </If>
       <If when={serverSearch()}>
         <ModalDialog size="form" height={600} onCancel={() => serverSearch.set(false)}>
+          <DialogHeader title={tr('Search across computers')} />
           <MirrorBrowser
             search
+            embedded
             selection={() => null}
             retry={checkConnections}
             name={(id) => roots().find((root) => root.rootId === id)?.name ?? id}

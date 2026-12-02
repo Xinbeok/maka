@@ -71,6 +71,53 @@ fn command(sandbox: &Sandbox, process: &str) -> Command {
     )
 }
 
+#[tokio::test]
+async fn invite_cli_prints_an_enrollable_link_and_preserves_the_receipt() {
+    let sandbox = Sandbox::new().await.unwrap();
+    let server = Server::start(&sandbox, None).await;
+    let mut invite = command(&sandbox, "invite");
+    invite.args([
+        "server",
+        "invite",
+        "--server",
+        server.control.server_url(),
+        "--admin-token",
+        &server.admin,
+        "--role",
+        "device",
+        "--max-uses",
+        "2",
+        "--cert-sha256",
+        &server.pin,
+    ]);
+    let result = invite.output().await.unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let stdout = std::str::from_utf8(&result.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1);
+    let receipt: Value = serde_json::from_str(stdout).unwrap();
+    let existing: super::Invite = serde_json::from_value(receipt.clone()).unwrap();
+    assert_eq!(existing.server_url, server.control.server_url());
+    assert_eq!(existing.cert_sha256.as_deref(), Some(server.pin.as_str()));
+    assert_eq!(existing.max_uses, 2);
+    assert!(matches!(existing.role, InviteRole::Device));
+    let printed = receipt["inviteLink"].as_str().unwrap();
+    assert!(printed.starts_with("maka://server/v1?url=https%3A%2F%2F"));
+    let link = reqwest::Url::parse(printed).unwrap();
+    assert_eq!(
+        link.query_pairs().into_owned().collect::<Vec<_>>(),
+        [
+            ("url".into(), existing.server_url),
+            ("invite".into(), existing.token),
+            ("pin".into(), server.pin),
+        ],
+    );
+    stop(server.child).await;
+}
+
 impl Server {
     async fn start(sandbox: &Sandbox, web: Option<&[&str]>) -> Self {
         let state = sandbox.directory.path().join("server");
